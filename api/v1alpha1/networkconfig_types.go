@@ -818,6 +818,10 @@ type NetworkConfigStatus struct {
 //+kubebuilder:object:root=true
 //+kubebuilder:resource:scope=Namespaced,shortName=nwcfg
 //+kubebuilder:subresource:status
+//+kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+//+kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+//+kubebuilder:printcolumn:name="Message",type=string,priority=1,JSONPath=`.status.conditions[?(@.type=="Ready")].message`
+//+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // NetworkConfig describes how to enable AMD Network device
 // +operator-sdk:csv:customresourcedefinitions:displayName="NetworkConfig",resources={{Module,v1beta1,modules.kmm.sigs.x-k8s.io},{Daemonset,v1,apps}, {services,v1,core},{Pod,v1,core}}

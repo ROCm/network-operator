@@ -17,6 +17,8 @@ limitations under the License.
 package conditions
 
 import (
+	"fmt"
+
 	amdv1alpha1 "github.com/ROCm/network-operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -35,7 +37,40 @@ const (
 	ErrorStatus = "Error"
 	// ReadyStatus represents operator in ready and healthy state
 	ReadyStatus = "OperatorReady"
+	// DriverNotReady indicates the driver is not yet built/loaded on all targeted nodes
+	DriverNotReady = "DriverNotReady"
+	// DevicePluginNotReady indicates the device plugin is not yet available on all targeted nodes
+	DevicePluginNotReady = "DevicePluginNotReady"
 )
+
+// componentReady reports whether a workload is available on every node it targets.
+// A workload that targets zero nodes is not considered ready.
+func componentReady(s amdv1alpha1.DeploymentStatus) bool {
+	return s.DesiredNumber > 0 && s.AvailableNumber >= s.DesiredNumber
+}
+
+// UpdateReadyFromStatus derives the Ready condition from the observed component status,
+// so that Ready=True means the driver (when managed) and device plugin are actually up,
+// not just that a reconcile pass succeeded.
+func UpdateReadyFromStatus(nwConfig *amdv1alpha1.NetworkConfig) {
+	status, reason, message := metav1.ConditionTrue, ReadyStatus, ""
+	driverManaged := nwConfig.Spec.Driver.Enable != nil && *nwConfig.Spec.Driver.Enable
+	switch d, dp := nwConfig.Status.Drivers, nwConfig.Status.DevicePlugin; {
+	case driverManaged && !componentReady(d):
+		status, reason = metav1.ConditionFalse, DriverNotReady
+		message = fmt.Sprintf("driver available on %d/%d nodes", d.AvailableNumber, d.DesiredNumber)
+	case !componentReady(dp):
+		status, reason = metav1.ConditionFalse, DevicePluginNotReady
+		message = fmt.Sprintf("device plugin available on %d/%d nodes", dp.AvailableNumber, dp.DesiredNumber)
+	}
+	setCondition(nwConfig, metav1.Condition{
+		Type:               ConditionTypeReady,
+		Status:             status,
+		LastTransitionTime: metav1.Now(),
+		Reason:             reason,
+		Message:            message,
+	})
+}
 
 type ConditionManager struct{}
 
