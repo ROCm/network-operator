@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1373,6 +1374,50 @@ func GetJobLogs(clientset *kubernetes.Clientset, job *batchv1.Job) ([]string, er
 		logsOut = append(logsOut, fmt.Sprintf("Pod %s logs:\n%s", podName, buf.String()))
 	}
 	return logsOut, nil
+}
+
+// GetDeploymentLogLines returns log lines from every pod of the given Deployment
+// for the last sinceSeconds. Only lines matching include are returned (all lines
+// when include is nil) and at most the last maxLines of them (no limit when
+// maxLines <= 0). It lets a failing test keep the operator logs in its own output,
+// since the cluster (and with it the pod logs) is gone once the job finishes.
+func GetDeploymentLogLines(cl *kubernetes.Clientset, ns, deployment string, sinceSeconds int64, include *regexp.Regexp, maxLines int) ([]string, error) {
+	d, err := cl.AppsV1().Deployments(ns).Get(context.TODO(), deployment, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("get deployment %s/%s: %w", ns, deployment, err)
+	}
+	pods, err := cl.CoreV1().Pods(ns).List(context.TODO(), metav1.ListOptions{
+		LabelSelector: metav1.FormatLabelSelector(d.Spec.Selector),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list pods of deployment %s/%s: %w", ns, deployment, err)
+	}
+
+	var out []string
+	for _, pod := range pods.Items {
+		stream, err := cl.CoreV1().Pods(ns).
+			GetLogs(pod.Name, &v1.PodLogOptions{SinceSeconds: &sinceSeconds}).Stream(context.TODO())
+		if err != nil {
+			out = append(out, fmt.Sprintf("[%s] failed to stream logs: %v", pod.Name, err))
+			continue
+		}
+		scanner := bufio.NewScanner(stream)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if include == nil || include.MatchString(line) {
+				out = append(out, fmt.Sprintf("[%s] %s", pod.Name, line))
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			out = append(out, fmt.Sprintf("[%s] failed to read logs: %v", pod.Name, err))
+		}
+		_ = stream.Close()
+	}
+	if maxLines > 0 && len(out) > maxLines {
+		out = out[len(out)-maxLines:]
+	}
+	return out, nil
 }
 
 // -----------------------------------------------------------------------------

@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/prometheus/common/expfmt"
+	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	. "gopkg.in/check.v1"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
@@ -339,8 +340,33 @@ func (s *E2ESuite) verifyNodeDriverVersionLabel(netCfg *v1alpha1.NetworkConfig, 
 	}, 5*time.Minute, 5*time.Second)
 }
 
+const (
+	// upgradeDiagDelay is how long a node status mismatch must persist before the
+	// upgrade diagnostics are dumped while the wait is still running.
+	upgradeDiagDelay = 2 * time.Minute
+
+	operatorControllerDeployment = "amd-network-operator-network-operator-charts-controller-manager"
+	kmmControllerDeployment      = "amd-network-operator-kmm-controller"
+)
+
 func (s *E2ESuite) verifyNodeModuleStatus(netCfg *v1alpha1.NetworkConfig, expectedNodeStatus v1alpha1.UpgradeState, c *C) {
-	assert.Eventually(c, func() bool {
+	var mismatchSince time.Time
+	diagDumped := false
+
+	// Dump the diagnostics once, shortly after the mismatch starts. The operator
+	// logs are gone when the job ends, and waiting for the final timeout may be
+	// too late for them to still be available.
+	noteMismatch := func() {
+		if mismatchSince.IsZero() {
+			mismatchSince = time.Now()
+		}
+		if !diagDumped && time.Since(mismatchSince) >= upgradeDiagDelay {
+			diagDumped = true
+			s.logUpgradeDiagnostics(fmt.Sprintf("status-mismatch-expected-%s", expectedNodeStatus), netCfg)
+		}
+	}
+
+	ok := assert.Eventually(c, func() bool {
 		nc, err := s.nCfgClient.NetworkConfigs(s.ns).Get(netCfg.Name, metav1.GetOptions{})
 		if err != nil {
 			logger.Errorf("Failed to get network config %v", err)
@@ -350,22 +376,159 @@ func (s *E2ESuite) verifyNodeModuleStatus(netCfg *v1alpha1.NetworkConfig, expect
 		// Check if all NodeModuleStatus entries are in UpgradeStateComplete
 		for nodeName, moduleStatus := range nc.Status.NodeModuleStatus {
 			if moduleStatus.Status != expectedNodeStatus {
-				logger.Infof("Upgrade status not matched for node %s: expected %s, got %s", nodeName, expectedNodeStatus, moduleStatus.Status)
+				logger.Infof("Upgrade status not matched for node %s: expected %s, got %s (container image %q, spec version %s)",
+					nodeName, expectedNodeStatus, moduleStatus.Status, moduleStatus.ContainerImage, nc.Spec.Driver.Version)
+				noteMismatch()
 				return false
 			}
 			if expectedNodeStatus == v1alpha1.UpgradeStateComplete || expectedNodeStatus == v1alpha1.UpgradeStateInstallComplete {
 				if !strings.HasSuffix(moduleStatus.ContainerImage, nc.Spec.Driver.Version) {
 					logger.Infof("Upgrade/Install not complete for node %s with state container image %s while NetworkConfig specified version %s",
 						nodeName, moduleStatus.ContainerImage, nc.Spec.Driver.Version)
+					noteMismatch()
 					return false
 				}
 			}
 		}
 
+		mismatchSince = time.Time{}
 		logger.Infof("All nodes are in expected state %s", expectedNodeStatus)
 		return true
 
 	}, 30*time.Minute, 5*time.Second)
+
+	if !ok {
+		s.logUpgradeDiagnostics(fmt.Sprintf("timeout-expected-%s", expectedNodeStatus), netCfg)
+	}
+}
+
+// Operator log lines that show how a node ended up in a given upgrade state: the
+// state transitions, the operator start/init lines and the "upgrade-decision" lines
+// logged by the upgrade manager when it picks the install/upgrade path of a node.
+var upgradeOperatorLogRegexp = regexp.MustCompile(
+	`UpgradeStateTransition|upgrade-decision|Operator coming up|initializing internal node states`)
+
+// logUpgradeDiagnostics writes into the test output what is needed to debug a node
+// that did not reach the expected driver install/upgrade state: node labels, the
+// NetworkConfig status, the KMM NodeModulesConfig entries for this module and the
+// relevant operator/KMM log lines. The cluster and its logs are not available once
+// the job ends, so this is the only record of them.
+func (s *E2ESuite) logUpgradeDiagnostics(stage string, netCfg *v1alpha1.NetworkConfig) {
+	tag := fmt.Sprintf("[upgrade-diag:%s]", stage)
+	logger.Infof("%s begin NetworkConfig %s/%s", tag, netCfg.Namespace, netCfg.Name)
+	defer logger.Infof("%s end", tag)
+
+	versionLabelKey, _ := kmmmodule.GetVersionLabelKV(netCfg)
+
+	// 1. NetworkConfig spec/status as seen by the operator
+	if nc, err := s.nCfgClient.NetworkConfigs(s.ns).Get(netCfg.Name, metav1.GetOptions{}); err != nil {
+		logger.Infof("%s NetworkConfig not available: %v", tag, err)
+	} else {
+		policy, _ := json.Marshal(nc.Spec.Driver.UpgradePolicy)
+		logger.Infof("%s NetworkConfig spec: driver version %s, upgradePolicy %s", tag, nc.Spec.Driver.Version, policy)
+		for nodeName, st := range nc.Status.NodeModuleStatus {
+			logger.Infof("%s NetworkConfig status node %s: status=%s containerImage=%q kernelVersion=%q lastTransition=%q upgradeStart=%q bootId=%q",
+				tag, nodeName, st.Status, st.ContainerImage, st.KernelVersion, st.LastTransitionTime, st.UpgradeStartTime, st.BootId)
+		}
+	}
+
+	// 2. node labels and the KMM NodeModulesConfig of every selected node
+	nodes, err := s.k8sClientSet.CoreV1().Nodes().List(context.TODO(),
+		metav1.ListOptions{LabelSelector: selectorString(netCfg.Spec.Selector)})
+	if err != nil {
+		logger.Infof("%s failed to list nodes: %v", tag, err)
+	} else {
+		for _, node := range nodes.Items {
+			versionLabel, hasVersionLabel := node.Labels[versionLabelKey]
+			logger.Infof("%s node %s: label %s present=%v value=%q, unschedulable=%v, taints=%v",
+				tag, node.Name, versionLabelKey, hasVersionLabel, versionLabel, node.Spec.Unschedulable, node.Spec.Taints)
+			for k, v := range node.Labels {
+				if strings.HasPrefix(k, "kmm.node.kubernetes.io/") && k != versionLabelKey {
+					logger.Infof("%s node %s: label %s=%s", tag, node.Name, k, v)
+				}
+			}
+			s.logNodeModulesConfig(tag, node.Name, netCfg)
+		}
+	}
+
+	// 3. operator and KMM logs
+	s.logDeploymentLines(tag, "operator", operatorControllerDeployment, upgradeOperatorLogRegexp, 300)
+	s.logDeploymentLines(tag, "kmm", kmmControllerDeployment, regexp.MustCompile(regexp.QuoteMeta(netCfg.Name)), 100)
+}
+
+// logNodeModulesConfig logs the spec and status entries of the KMM NodeModulesConfig
+// of a node that belong to the module of the given NetworkConfig. The NetworkConfig
+// status takes the container image from the NodeModulesConfig status, so a stale
+// entry there is visible to the operator as soon as a NetworkConfig is created.
+func (s *E2ESuite) logNodeModulesConfig(tag, nodeName string, netCfg *v1alpha1.NetworkConfig) {
+	raw, err := s.k8sClientSet.CoreV1().RESTClient().Get().
+		AbsPath("/apis/kmm.sigs.x-k8s.io/v1beta1/nodemodulesconfigs/" + nodeName).
+		DoRaw(context.TODO())
+	if err != nil {
+		logger.Infof("%s node %s: NodeModulesConfig not available: %v", tag, nodeName, err)
+		return
+	}
+	nmc := kmmv1beta1.NodeModulesConfig{}
+	if err := json.Unmarshal(raw, &nmc); err != nil {
+		logger.Infof("%s node %s: failed to decode NodeModulesConfig: %v", tag, nodeName, err)
+		return
+	}
+
+	found := false
+	for _, m := range nmc.Spec.Modules {
+		if m.Namespace == netCfg.Namespace && m.Name == netCfg.Name {
+			found = true
+			logger.Infof("%s node %s: NMC spec module %s/%s containerImage=%q kernelVersion=%q",
+				tag, nodeName, m.Namespace, m.Name, m.Config.ContainerImage, m.Config.KernelVersion)
+		}
+	}
+	for _, m := range nmc.Status.Modules {
+		if m.Namespace == netCfg.Namespace && m.Name == netCfg.Name {
+			found = true
+			logger.Infof("%s node %s: NMC status module %s/%s containerImage=%q kernelVersion=%q lastTransition=%s",
+				tag, nodeName, m.Namespace, m.Name, m.Config.ContainerImage, m.Config.KernelVersion, m.LastTransitionTime)
+		}
+	}
+	if !found {
+		logger.Infof("%s node %s: NMC has no spec/status entry for module %s/%s (spec modules=%d, status modules=%d)",
+			tag, nodeName, netCfg.Namespace, netCfg.Name, len(nmc.Spec.Modules), len(nmc.Status.Modules))
+	}
+}
+
+// logDeploymentLines writes the matching log lines of a Deployment's pods to the test output.
+func (s *E2ESuite) logDeploymentLines(tag, what, deployment string, include *regexp.Regexp, maxLines int) {
+	lines, err := utils.GetDeploymentLogLines(s.k8sClientSet, s.ns, deployment, int64(time.Hour/time.Second), include, maxLines)
+	if err != nil {
+		logger.Infof("%s %s logs not available: %v", tag, what, err)
+		return
+	}
+	logger.Infof("%s %s logs: %d matching lines (last %d at most)", tag, what, len(lines), maxLines)
+	for _, line := range lines {
+		logger.Infof("%s %s: %s", tag, what, line)
+	}
+}
+
+// waitForDriverCleanSlate waits until the driver of a previous NetworkConfig is
+// gone from the selected nodes, so that a test that expects a fresh driver install
+// does not start from leftovers of the previous test. Deleting the NetworkConfig
+// only waits for the CR to disappear, not for KMM to unload the module.
+func (s *E2ESuite) waitForDriverCleanSlate(netCfg *v1alpha1.NetworkConfig, ds *appsv1.DaemonSet, c *C) {
+	s.verifyIonicModuleNotPresent(netCfg, ds, c)
+
+	versionLabelKey, _ := kmmmodule.GetVersionLabelKV(netCfg)
+	waitEventually(c, "driver version label removed from nodes", timeoutShort, pollInterval, func() (bool, error) {
+		nodes, err := s.k8sClientSet.CoreV1().Nodes().List(context.TODO(),
+			metav1.ListOptions{LabelSelector: selectorString(netCfg.Spec.Selector)})
+		if err != nil {
+			return false, err
+		}
+		for _, node := range nodes.Items {
+			if _, ok := node.Labels[versionLabelKey]; ok {
+				return false, fmt.Errorf("node %s still has label %s", node.Name, versionLabelKey)
+			}
+		}
+		return true, nil
+	})
 }
 
 // -----------------------------------------------------------------------------
