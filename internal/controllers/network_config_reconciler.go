@@ -575,7 +575,9 @@ func (dcrh *networkConfigReconcilerHelper) buildNetworkConfigStatus(ctx context.
 	// Successfully processed the config
 	nwConfig.Status.ObservedGeneration = nwConfig.Generation
 	dcrh.conditionUpdater.DeleteErrorCondition(nwConfig)
-	dcrh.conditionUpdater.SetReadyCondition(nwConfig, metav1.ConditionTrue, conditions.ReadyStatus, "")
+	// Ready reflects actual driver / device plugin availability; the reconciler owns the
+	// KMM Module and DaemonSets, so it re-runs (and re-evaluates this) on their status changes
+	conditions.UpdateReadyFromStatus(nwConfig)
 
 	return nil
 }
