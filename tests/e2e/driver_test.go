@@ -216,7 +216,7 @@ func (s *E2ESuite) TestParallelUpgrade(c *C) {
 	)
 	defer s.cleanupDriverCheckUtilsDS(s.ns, c)
 
-	for _, tc := range testCases {
+	for i, tc := range testCases {
 		logger.Infof("Running test case: %s", tc.name)
 
 		_, err := s.nCfgClient.NetworkConfigs(s.ns).Get(s.cfgName, metav1.GetOptions{})
@@ -227,6 +227,17 @@ func (s *E2ESuite) TestParallelUpgrade(c *C) {
 		netCfg.Spec.Selector = vnicselector
 		netCfg.Spec.Driver.Version = tc.fromVersion
 		netCfg.Spec.Driver.UpgradePolicy = &tc.upgradePolicy
+
+		// Start from a clean slate. The previous test (or test case) only waited for its
+		// NetworkConfig to be deleted, not for the driver to be unloaded from the nodes.
+		// A leftover module status that already carries the requested image makes the node
+		// end up as Upgrade-Complete instead of Install-Complete.
+		s.waitForDriverCleanSlate(netCfg, utilsDS, c)
+		if i == 0 {
+			// Only the first test case follows tests that did not wait for the unload.
+			s.logUpgradeDiagnostics("before-create", netCfg)
+		}
+
 		s.createNetworkConfig(netCfg, c)
 
 		s.verifyOperandReadiness(c, netCfg)

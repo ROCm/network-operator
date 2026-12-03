@@ -581,11 +581,17 @@ func (h *upgradeMgrHelper) isNodeReady(ctx context.Context, node *v1.Node, netwo
 			}
 
 			// Set InstallComplete/UpgradeComplete
+			// A node is only reported as InstallComplete when its internal state was InstallInProgress.
+			// Any other state (e.g. UpgradeNotStarted because the module status already carried the
+			// requested image when the NetworkConfig was created) ends as UpgradeComplete.
+			newState := amdv1alpha1.UpgradeStateComplete
 			if currentState == amdv1alpha1.UpgradeStateInstallInProgress {
-				h.setNodeStatus(ctx, node.Name, amdv1alpha1.UpgradeStateInstallComplete)
-			} else {
-				h.setNodeStatus(ctx, node.Name, amdv1alpha1.UpgradeStateComplete)
+				newState = amdv1alpha1.UpgradeStateInstallComplete
 			}
+			versionLabel, hasVersionLabel := node.Labels[fmt.Sprintf("kmm.node.kubernetes.io/version-module.%s.%s", networkConfig.Namespace, networkConfig.Name)]
+			log.FromContext(ctx).Info(fmt.Sprintf("upgrade-decision Node: %v module status image %q matches driver version %q, internal state %v, version label present=%v value=%q, setting state %v",
+				node.Name, nodeStatus.ContainerImage, driverVersion, currentState, hasVersionLabel, versionLabel, newState))
+			h.setNodeStatus(ctx, node.Name, newState)
 
 			return true
 		}
