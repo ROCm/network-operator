@@ -186,7 +186,6 @@ func (r *NetworkConfigReconciler) init(ctx context.Context) {
 //+kubebuilder:rbac:groups=core,resources=pods,verbs=delete;get;list;watch;create
 //+kubebuilder:rbac:groups=core,resources=pods/status,verbs=delete;get;list;watch
 //+kubebuilder:rbac:groups=core,resources=pods/finalizers,verbs=delete;get;list;watch
-//+kubebuilder:rbac:groups=core,resources=secrets,verbs=create;delete;get;list;patch;watch
 //+kubebuilder:rbac:groups=core,resources=pods/eviction,verbs=delete;get;list;create
 //+kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch;delete
 //+kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;update;patch;delete

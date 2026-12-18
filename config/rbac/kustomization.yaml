@@ -4,6 +4,8 @@ kind: Kustomization
 resources:
   - ../rbac-base
   - role.yaml
+  - manager_secrets_role.yaml
+  - manager_secrets_role_binding.yaml
   - kmm_module_loader_role_binding.yaml
   - kmm_module_loader_service_account.yaml
   - kmm_module_loader_cluster_role.yaml

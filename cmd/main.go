@@ -34,6 +34,7 @@ package main
 
 import (
 	"flag"
+	"os"
 
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -104,7 +105,7 @@ func main() {
 		cmd.FatalError(setupLogger, err, "could not parse the configuration file", "path", configFile)
 	}
 
-	options := cfg.ManagerOptions()
+	options := cfg.ManagerOptions(os.Getenv("OPERATOR_NAMESPACE"))
 	options.Scheme = scheme
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), *options)

@@ -14,6 +14,7 @@
 # `exp:YYYY-MM-DD` limits a suppression to that date. After it, trivy
 # reports the finding again.
 #
-# This file sits beside the configured trivy.yml, so the scan uses it.
-# A .trivyignore at the repository root applies only when this file is
-# absent; the two are never merged.
+# The scan reads only one ignore file: .trivyignore.yaml beside the
+# configured trivy.yml takes precedence over this file, and this file over
+# a .trivyignore at the repository root. Add suppressions to
+# .trivyignore.yaml.

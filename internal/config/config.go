@@ -37,6 +37,9 @@ import (
 	"os"
 
 	"gopkg.in/yaml.v3"
+	v1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
@@ -68,8 +71,8 @@ func ParseFile(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-func (c *Config) ManagerOptions() *manager.Options {
-	return &manager.Options{
+func (c *Config) ManagerOptions(operatorNamespace string) *manager.Options {
+	opts := &manager.Options{
 		HealthProbeBindAddress: c.HealthProbeBindAddress,
 		LeaderElection:         c.LeaderElection.Enabled,
 		LeaderElectionID:       c.LeaderElection.ResourceID,
@@ -77,4 +80,16 @@ func (c *Config) ManagerOptions() *manager.Options {
 			BindAddress: c.MetricsBindAddress,
 		},
 	}
+
+	// The operator is only granted access to Secrets in its own namespace, so
+	// a cluster-wide Secret informer would be forbidden from listing them.
+	if operatorNamespace != "" {
+		opts.Cache = cache.Options{
+			ByObject: map[client.Object]cache.ByObject{
+				&v1.Secret{}: {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
+			},
+		}
+	}
+
+	return opts
 }
