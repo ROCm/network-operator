@@ -23,7 +23,7 @@ beautifulsoup4==4.14.2
     # via pydata-sphinx-theme
 breathe==4.36.0
     # via rocm-docs-core
-certifi==2025.10.5
+certifi==2026.10.18
     # via requests
 cffi==2.0.0
     # via
